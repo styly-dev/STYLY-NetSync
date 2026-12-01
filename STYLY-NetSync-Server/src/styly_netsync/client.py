@@ -602,6 +602,15 @@ class net_sync_manager:
         with self._transform_lock:
             self._latest_transform = None
 
+    def _keep_receiving(self) -> bool:
+        """Return True while the client runs and this is the active receive thread.
+
+        If stop() times out joining a busy receive thread and start() runs right
+        after, the old thread can wake up beside the new one. Checking thread
+        identity makes the old thread exit instead of sharing the new sockets.
+        """
+        return self._running and self._receive_thread is threading.current_thread()
+
     def _receive_loop(self) -> None:
         """Main receive loop for processing server messages and flushing outgoing.
 
@@ -623,7 +632,7 @@ class net_sync_manager:
 
         room_id_bytes = self._room.encode("utf-8")
 
-        while self._running:
+        while self._keep_receiving():
             # ------------------------------------------------------------------
             # Reconnect timer handling
             # ------------------------------------------------------------------
@@ -677,8 +686,9 @@ class net_sync_manager:
                     last_payload = None
                     frames_received = 0
 
-                    # Drain all available frames, keep only the last
-                    while True:
+                    # Drain all available frames, keep only the last. Re-check
+                    # each pass: stop() may tear the socket down under this loop.
+                    while self._keep_receiving():
                         try:
                             message_parts = self._sub_socket.recv_multipart(
                                 flags=zmq.NOBLOCK
@@ -738,9 +748,9 @@ class net_sync_manager:
                 ):
                     dealer_drained = 0
                     max_dealer_drain = 64  # Limit drain iterations
-                    # Re-check _running each pass: stop() may tear the socket
-                    # down under this loop if its join times out.
-                    while self._running and dealer_drained < max_dealer_drain:
+                    # Re-check each pass: stop() may tear the socket down under
+                    # this loop if its join times out.
+                    while self._keep_receiving() and dealer_drained < max_dealer_drain:
                         try:
                             message_parts = self._dealer_socket.recv_multipart(
                                 flags=zmq.NOBLOCK
