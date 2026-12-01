@@ -41,11 +41,14 @@ and bound what counts as a real issue during review:
 
 ```bash
 cd STYLY-NetSync-Server
-pip install -e ".[dev]"
-styly-netsync-server
+uv sync --locked --extra dev   # or: pip install -e ".[dev]"
+uv run styly-netsync-server
 # Quality pipeline (run before committing)
-black src/ tests/ && ruff check src/ tests/ && mypy src/ && pytest --cov=src
+uv run black src/ tests/ && uv run ruff check src/ tests/ && uv run mypy src/ && uv run pytest --cov=src
 ```
+
+- CI: `.github/workflows/server-ci.yml` runs the same pipeline (Ubuntu/Windows/macOS × Python 3.11/3.13); it is manual-only for now — run "Server CI" from the Actions tab against a branch (it does not run automatically on PRs or pushes yet)
+- `uv lock` only resolves releases published at least 7 days ago (`[tool.uv] exclude-newer` in `pyproject.toml`), so a just-released version will not be picked up
 
 ### Unity Client
 
@@ -58,6 +61,7 @@ black src/ tests/ && ruff check src/ tests/ && mypy src/ && pytest --cov=src
 - **Server**: Multi-threaded Python (receive, periodic, discovery threads) with ZeroMQ control/transform DEALER-ROUTER sockets + PUB-SUB and group-based room management
 - **Unity Client**: Manager pattern with internal components (connection, transform sync, RPC, network variables, avatars)
 - **Protocol**: Binary v8 with quantized positions and smallest-three quaternion compression
+- **Network Variable ordering**: Server-side last-writer-wins follows application order under the room lock (no per-write sequence number); see the contract comment in `_flush_nv_drain` before changing NV locking or adding an immediate-apply path
 - **Technology**: Python 3.11+ / pyzmq / FastAPI / msgpack (server), Unity 6 / NetMQ / Newtonsoft.Json (client)
 
 ## Protocol Rules
