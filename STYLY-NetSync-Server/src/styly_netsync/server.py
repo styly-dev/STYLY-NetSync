@@ -939,21 +939,26 @@ class NetSyncServer:
                 conflict = self._probe_existing_discovery_server()
                 if conflict is not None:
                     if self.allow_discovery_port_conflict:
+                        # Pass values as arguments: Loguru parses color markup
+                        # only in the template, so a "<" in a server name is safe.
                         logger.opt(colors=True).warning(
-                            f"<yellow>⚠ DISCOVERY PORT CONFLICT (ignored):</yellow> "
-                            f"{conflict} is already responding on discovery port "
-                            f"{self.server_discovery_port}. Starting anyway because "
-                            f"allow_discovery_port_conflict is set; clients on this "
-                            f"LAN may connect to the wrong server."
+                            "<yellow>⚠ DISCOVERY PORT CONFLICT (ignored):</yellow> "
+                            "{} is already responding on discovery port {}. "
+                            "Starting anyway because allow_discovery_port_conflict "
+                            "is set; clients on this LAN may connect to the wrong "
+                            "server.",
+                            conflict,
+                            self.server_discovery_port,
                         )
                     else:
                         logger.opt(colors=True).error(
-                            f"<red>⚠ DISCOVERY PORT CONFLICT:</red> {conflict} is "
-                            f"already responding on discovery port "
-                            f"{self.server_discovery_port}. Refusing to start so "
-                            f"clients cannot connect to the wrong server. Stop the "
-                            f"other server, choose a different --server-discovery-port, "
-                            f"or pass --allow-discovery-port-conflict to start anyway."
+                            "<red>⚠ DISCOVERY PORT CONFLICT:</red> {} is already "
+                            "responding on discovery port {}. Refusing to start so "
+                            "clients cannot connect to the wrong server. Stop the "
+                            "other server, choose a different --server-discovery-port, "
+                            "or pass --allow-discovery-port-conflict to start anyway.",
+                            conflict,
+                            self.server_discovery_port,
                         )
                         raise SystemExit(1)
 
@@ -2740,9 +2745,15 @@ class NetSyncServer:
             probe_msg = discovery.DISCOVERY_REQUEST.encode("utf-8")
             probe_sock.sendto(probe_msg, ("<broadcast>", self.server_discovery_port))
 
-            # Listen for any valid response within the timeout
-            try:
-                data, addr = probe_sock.recvfrom(1024)
+            # Read replies until a valid one arrives or the 1 s deadline passes,
+            # so an unrelated reply on this port cannot hide a real conflict.
+            deadline = time.monotonic() + 1.0
+            while (remaining := deadline - time.monotonic()) > 0:
+                probe_sock.settimeout(remaining)
+                try:
+                    data, addr = probe_sock.recvfrom(1024)
+                except TimeoutError:
+                    break  # No valid response: no conflict detected
                 response = data.decode("utf-8", errors="replace")
                 server_name = self._parse_discovery_server_name(response)
                 if server_name is not None:
@@ -2750,9 +2761,6 @@ class NetSyncServer:
                         f"Another STYLY-NetSync server ('{server_name}') "
                         f"from {addr[0]}:{addr[1]}"
                     )
-            except TimeoutError:
-                # No response — no conflict detected
-                pass
         except Exception as e:
             logger.debug(f"Discovery port probe skipped: {e}")
         finally:

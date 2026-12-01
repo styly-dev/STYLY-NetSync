@@ -23,6 +23,9 @@ skip_where_udp_broadcast_is_blocked = pytest.mark.skipif(
 )
 
 
+_VALID_REPLY = b"STYLY-NETSYNC3|5555|5557|5556|8800|FakeServer"
+
+
 def _find_free_port() -> int:
     """Return a free UDP port."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -60,7 +63,18 @@ class TestDiscoveryProbe:
         assert server._probe_existing_discovery_server() is None
 
     @skip_where_udp_broadcast_is_blocked
-    def test_detects_conflict_when_another_server_responds(self) -> None:
+    @pytest.mark.parametrize(
+        "replies",
+        [
+            [_VALID_REPLY],
+            # An unrelated reply arriving first must not hide the real server.
+            [b"not-a-discovery-reply", _VALID_REPLY],
+        ],
+        ids=["valid-only", "unrelated-reply-first"],
+    )
+    def test_detects_conflict_when_another_server_responds(
+        self, replies: list[bytes]
+    ) -> None:
         """Probe should return a conflict description when a server responds."""
         port = _find_free_port()
 
@@ -78,8 +92,8 @@ class TestDiscoveryProbe:
                 try:
                     data, addr = sock.recvfrom(1024)
                     if data == b"STYLY-NETSYNC-DISCOVER":
-                        response = b"STYLY-NETSYNC3|5555|5557|5556|8800|FakeServer"
-                        sock.sendto(response, addr)
+                        for reply in replies:
+                            sock.sendto(reply, addr)
                 except TimeoutError:
                     continue
             sock.close()

@@ -92,7 +92,7 @@ def test_server_start_aborts_on_discovery_port_conflict() -> None:
             patch.object(
                 server,
                 "_probe_existing_discovery_server",
-                return_value="Another STYLY-NetSync server ('Other') from 10.0.0.2:9999",
+                return_value="Another STYLY-NetSync server ('Studio <East>') from 10.0.0.2:9999",
             ),
             patch("styly_netsync.rest_bridge.run_uvicorn_in_thread") as run_rest,
             patch.object(server, "_start_server_discovery") as start_discovery,
@@ -119,7 +119,7 @@ def test_server_start_proceeds_on_conflict_when_allowed() -> None:
             patch.object(
                 server,
                 "_probe_existing_discovery_server",
-                return_value="Another STYLY-NetSync server ('Other') from 10.0.0.2:9999",
+                return_value="Another STYLY-NetSync server ('Studio <East>') from 10.0.0.2:9999",
             ),
             patch(
                 "styly_netsync.rest_bridge.run_uvicorn_in_thread",
