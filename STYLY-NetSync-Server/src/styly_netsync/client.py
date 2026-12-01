@@ -186,6 +186,11 @@ class net_sync_manager:
         self._running = False
         self._receive_thread: threading.Thread | None = None
         self._lock = threading.RLock()
+        # Serializes start()/stop() end to end. stop() joins threads without
+        # holding _lock, so _lock alone cannot keep a concurrent start() from
+        # replacing sockets that the in-flight stop() is about to clean up.
+        # Lock order: _lifecycle_lock, then _lock.
+        self._lifecycle_lock = threading.RLock()
 
         # Device/client identification
         self._device_id = str(uuid.uuid4())
@@ -354,7 +359,7 @@ class net_sync_manager:
 
     def start(self) -> "net_sync_manager":
         """Start the client and connect to server."""
-        with self._lock:
+        with self._lifecycle_lock, self._lock:
             if self._running:
                 return self
 
@@ -412,14 +417,22 @@ class net_sync_manager:
 
     def stop(self) -> None:
         """Stop the client and cleanup resources."""
-        with self._lock:
-            if not self._running:
-                return
+        # _lifecycle_lock is held for the whole shutdown so a concurrent
+        # start() waits until cleanup has finished.
+        with self._lifecycle_lock:
+            # Hold _lock only for this state change, not for the thread joins
+            # further down. The receive thread needs _lock to process a
+            # message, so joining it while holding _lock would always time out.
+            with self._lock:
+                if not self._running:
+                    return
 
-            self._running = False
+                self._running = False
 
-            # Clear outgoing buffers
-            self._clear_outgoing_buffers()
+                # Clear outgoing buffers
+                self._clear_outgoing_buffers()
+
+                receive_thread = self._receive_thread
 
             # Stop discovery if running
             self.stop_discovery()
@@ -428,13 +441,14 @@ class net_sync_manager:
             # thread itself, e.g. from an on_connection_error listener —
             # the thread will exit naturally because _running is now False).
             if (
-                self._receive_thread
-                and self._receive_thread.is_alive()
-                and self._receive_thread is not threading.current_thread()
+                receive_thread
+                and receive_thread.is_alive()
+                and receive_thread is not threading.current_thread()
             ):
-                self._receive_thread.join(timeout=1.0)
+                receive_thread.join(timeout=1.0)
 
-            self._cleanup()
+            with self._lock:
+                self._cleanup()
             logger.info("NetSync client stopped")
 
     def close(self) -> None:
@@ -588,6 +602,15 @@ class net_sync_manager:
         with self._transform_lock:
             self._latest_transform = None
 
+    def _keep_receiving(self) -> bool:
+        """Return True while the client runs and this is the active receive thread.
+
+        If stop() times out joining a busy receive thread and start() runs right
+        after, the old thread can wake up beside the new one. Checking thread
+        identity makes the old thread exit instead of sharing the new sockets.
+        """
+        return self._running and self._receive_thread is threading.current_thread()
+
     def _receive_loop(self) -> None:
         """Main receive loop for processing server messages and flushing outgoing.
 
@@ -609,7 +632,7 @@ class net_sync_manager:
 
         room_id_bytes = self._room.encode("utf-8")
 
-        while self._running:
+        while self._keep_receiving():
             # ------------------------------------------------------------------
             # Reconnect timer handling
             # ------------------------------------------------------------------
@@ -663,8 +686,9 @@ class net_sync_manager:
                     last_payload = None
                     frames_received = 0
 
-                    # Drain all available frames, keep only the last
-                    while True:
+                    # Drain all available frames, keep only the last. Re-check
+                    # each pass: stop() may tear the socket down under this loop.
+                    while self._keep_receiving():
                         try:
                             message_parts = self._sub_socket.recv_multipart(
                                 flags=zmq.NOBLOCK
@@ -724,7 +748,9 @@ class net_sync_manager:
                 ):
                     dealer_drained = 0
                     max_dealer_drain = 64  # Limit drain iterations
-                    while dealer_drained < max_dealer_drain:
+                    # Re-check each pass: stop() may tear the socket down under
+                    # this loop if its join times out.
+                    while self._keep_receiving() and dealer_drained < max_dealer_drain:
                         try:
                             message_parts = self._dealer_socket.recv_multipart(
                                 flags=zmq.NOBLOCK
