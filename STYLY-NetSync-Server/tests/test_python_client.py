@@ -430,6 +430,25 @@ def test_stop_returns_promptly_during_control_traffic():
         server.stop()
 
 
+def test_only_active_receive_thread_keeps_receiving():
+    """A stale receive thread (left over after a timed-out stop) must exit."""
+    client = net_sync_manager(server="tcp://localhost", room="keep_receiving")
+    stale_thread = threading.Thread(target=lambda: None)
+
+    client._running = True
+    client._receive_thread = threading.current_thread()
+    assert client._keep_receiving()
+
+    # A newer receive thread now owns the sockets: this one must stop.
+    client._receive_thread = stale_thread
+    assert not client._keep_receiving()
+
+    # Once stopped, even the active receive thread must stop.
+    client._receive_thread = threading.current_thread()
+    client._running = False
+    assert not client._keep_receiving()
+
+
 def test_start_during_stop_waits_for_shutdown():
     """start() racing with stop() must not have its new sockets closed."""
     server, make_client = _start_server_with_two_clients("start_during_stop")
