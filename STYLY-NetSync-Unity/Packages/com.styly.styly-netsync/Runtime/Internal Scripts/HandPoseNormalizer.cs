@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using Unity.XR.CoreUtils;
 using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
 using UnityEngine.InputSystem.XR;
 using UnityEngine.XR.Hands;
 
@@ -19,6 +21,7 @@ namespace Styly.NetSync.Internal
     /// active-state probe via activeInHierarchy; the synced position/rotation comes from the subsystem:
     /// - Hand tracking active: Disables TrackedPoseDriver and applies the subsystem wrist pose
     /// - Controller mode: Re-enables TrackedPoseDriver for controller-based tracking
+    /// - Hand lost, then a controller is picked up: switches to controller mode (TryRecoverWithController)
     /// </summary>
     internal class HandPoseNormalizer : MonoBehaviour
     {
@@ -96,6 +99,9 @@ namespace Styly.NetSync.Internal
         private Vector3 _lostPositionOffsetFromHead;
         private Quaternion _lostRotationOffsetFromHead;
 
+        // The last event said that the hand is lost: the avatar sends it as invalid until the next one.
+        private bool _lostReported = false;
+
         /// <summary>
         /// Event fired when hand tracking state changes (acquired or lost).
         /// Parameters: (Handedness handedness, bool isTracking)
@@ -152,6 +158,11 @@ namespace Styly.NetSync.Internal
 
         private void LateUpdate()
         {
+            if (TryRecoverWithController())
+            {
+                return;
+            }
+
             // Handle state-specific behavior
             switch (_trackingState)
             {
@@ -411,7 +422,7 @@ namespace Styly.NetSync.Internal
                             Debug.Log($"[HandPoseNormalizer] {_handedness} tracking state changed: Acquired");
                         }
                         _trackingState = TrackingState.Tracking;
-                        OnTrackingStateChanged?.Invoke(_handedness, true);
+                        ReportTrackingState(true);
                     }
                     break;
 
@@ -440,7 +451,7 @@ namespace Styly.NetSync.Internal
                         }
                         _trackingState = TrackingState.Tracking;
                         _lostCheckFrameCount = 0;
-                        OnTrackingStateChanged?.Invoke(_handedness, true);
+                        ReportTrackingState(true);
                     }
                     else if (_lostCheckFrameCount >= LostCheckDelayFrames)
                     {
@@ -472,7 +483,7 @@ namespace Styly.NetSync.Internal
                             }
 
                             _trackingState = TrackingState.TrueLost;
-                            OnTrackingStateChanged?.Invoke(_handedness, false);
+                            ReportTrackingState(false);
                         }
                     }
                     break;
@@ -486,10 +497,76 @@ namespace Styly.NetSync.Internal
                             Debug.Log($"[HandPoseNormalizer] {_handedness} tracking state changed: Acquired");
                         }
                         _trackingState = TrackingState.Tracking;
-                        OnTrackingStateChanged?.Invoke(_handedness, true);
+                        ReportTrackingState(true);
                     }
                     break;
             }
+        }
+
+        private void ReportTrackingState(bool isTracking)
+        {
+            _lostReported = !isTracking;
+            OnTrackingStateChanged?.Invoke(_handedness, isTracking);
+        }
+
+        /// <summary>
+        /// A hand that was reported lost is back once a controller is in it. The bare hand may never
+        /// be seen again then, and that was the only way out of TrueLost: TrackedPoseDriver stayed
+        /// off and the hand was sent as invalid for as long as the controller was used. The same
+        /// goes for Unknown, which TrueLost turns into when the hand subsystem stops meanwhile.
+        /// Returns true on the frame it switches to controller mode.
+        /// </summary>
+        private bool TryRecoverWithController()
+        {
+            if (!_lostReported || !IsControllerTracked())
+            {
+                return false;
+            }
+
+            if (_enableDebugLog)
+            {
+                Debug.Log($"[HandPoseNormalizer] {_handedness} was lost, a controller took over - controller mode");
+            }
+            EnableTrackedPoseDriver();
+            _trackingState = TrackingState.ControllerMode;
+            _lostCheckFrameCount = 0;
+            ReportTrackingState(true);
+            return true;
+        }
+
+        /// <summary>
+        /// Whether a controller of this side reports a pose. The hand interaction profiles hand a bare
+        /// hand over as an XRController too, so only a device with a trigger counts as a controller.
+        /// Called only while the hand is lost.
+        /// </summary>
+        private bool IsControllerTracked()
+        {
+            var side = _handedness == Handedness.Left
+                ? UnityEngine.InputSystem.CommonUsages.LeftHand
+                : UnityEngine.InputSystem.CommonUsages.RightHand;
+            var devices = InputSystem.devices;
+            for (int i = 0; i < devices.Count; i++)
+            {
+                if (!(devices[i] is XRController controller) || controller.trackingState.ReadValue() == 0)
+                {
+                    continue;
+                }
+
+                var usages = controller.usages;
+                for (int u = 0; u < usages.Count; u++)
+                {
+                    if (usages[u] == side)
+                    {
+                        if (controller.TryGetChildControl<AxisControl>("trigger") != null)
+                        {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            return false;
         }
 
         private void DisableTrackedPoseDriver()
