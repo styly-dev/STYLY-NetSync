@@ -74,7 +74,7 @@ class ServerConfig:
 
     # Timing settings
     idle_broadcast_interval: float
-    transform_broadcast_rate: int
+    transform_broadcast_rate: float
     client_timeout: float
     cleanup_interval: float
     device_id_expiry_time: float
@@ -415,6 +415,13 @@ def merge_cli_args(config: ServerConfig, args: argparse.Namespace) -> ServerConf
         and args.allow_discovery_port_conflict
     ):
         updates["allow_discovery_port_conflict"] = True
+
+    # Timing settings from CLI
+    if (
+        hasattr(args, "transform_broadcast_rate")
+        and args.transform_broadcast_rate is not None
+    ):
+        updates["transform_broadcast_rate"] = args.transform_broadcast_rate
 
     # Logging settings from CLI
     if hasattr(args, "log_dir") and args.log_dir is not None:

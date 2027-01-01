@@ -102,6 +102,12 @@ server_name = "My-Custom-Server"
 transform_broadcast_rate = 30  # 30Hz instead of default 10Hz
 ```
 
+The broadcast rate can also be set without a config file:
+
+```bash
+uvx styly-netsync-server --transform-broadcast-rate 30
+```
+
 ## Logging
 
 File output: add `--log-dir DIR` to write JSON lines to `DIR/netsync-server.log` (DEBUG level).

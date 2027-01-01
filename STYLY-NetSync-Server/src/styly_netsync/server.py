@@ -3034,6 +3034,18 @@ def main() -> None:
         help=f"HTTP port for REST API bridge (default: {defaults.rest_api_port})",
     )
 
+    # Timing settings group
+    timing_group = parser.add_argument_group("timing settings")
+    timing_group.add_argument(
+        "--transform-broadcast-rate",
+        type=float,
+        metavar="HZ",
+        help=(
+            "Transform broadcasts per second, 0.5-60 "
+            f"(default: {defaults.transform_broadcast_rate:g})"
+        ),
+    )
+
     # Logging group
     log_group = parser.add_argument_group("logging")
     log_group.add_argument(
@@ -3133,6 +3145,7 @@ def main() -> None:
     logger.info(f"  Transform port: {config.transform_port}")
     logger.info(f"  PUB port: {config.pub_port}")
     logger.info(f"  REST bridge port: {config.rest_api_port}")
+    logger.info(f"  Transform broadcast rate: {config.transform_broadcast_rate:g} Hz")
     if config.enable_server_discovery:
         logger.info(f"  Server discovery port: {config.server_discovery_port}")
         logger.info(f"  Server name: {config.server_name}")

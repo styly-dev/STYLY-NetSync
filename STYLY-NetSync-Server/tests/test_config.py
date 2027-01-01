@@ -630,6 +630,26 @@ class TestMergeCliArgs:
         # Original config unchanged
         assert default_config.rest_api_port == 8800
 
+    def test_cli_overrides_transform_broadcast_rate(
+        self, default_config: ServerConfig
+    ) -> None:
+        """Test that CLI transform_broadcast_rate overrides config."""
+        args = argparse.Namespace(transform_broadcast_rate=30.0)
+
+        merged = merge_cli_args(default_config, args)
+        assert merged.transform_broadcast_rate == 30
+        # Original config unchanged
+        assert default_config.transform_broadcast_rate == 10
+
+    def test_transform_broadcast_rate_kept_when_not_given(
+        self, default_config: ServerConfig
+    ) -> None:
+        """Without the flag the configured rate stays in place."""
+        args = argparse.Namespace(transform_broadcast_rate=None)
+
+        merged = merge_cli_args(default_config, args)
+        assert merged.transform_broadcast_rate == 10
+
     def test_no_server_discovery_flag(self, default_config: ServerConfig) -> None:
         """Test that --no-server-discovery disables discovery."""
         args = argparse.Namespace(
