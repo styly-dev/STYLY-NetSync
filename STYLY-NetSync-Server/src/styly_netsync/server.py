@@ -168,6 +168,9 @@ class NetSyncServer:
     BACKLOG_SLEEP_SEC = 0.005
     MAX_COALESCE_BUFFER_SIZE = 1000
 
+    # Scheduled broadcast times are whole intervals apart, apart from rounding
+    SCHEDULE_TOLERANCE = 1e-6
+
     def __init__(
         self,
         dealer_port: int | None = None,
@@ -206,9 +209,7 @@ class NetSyncServer:
         # Initialize timing settings from config
         self.IDLE_BROADCAST_INTERVAL = config.idle_broadcast_interval
         # Convert transform_broadcast_rate (Hz) to interval (seconds)
-        broadcast_interval = 1.0 / config.transform_broadcast_rate
-        self.DIRTY_THRESHOLD = broadcast_interval
-        self.BROADCAST_CHECK_INTERVAL = broadcast_interval
+        self.BROADCAST_CHECK_INTERVAL = 1.0 / config.transform_broadcast_rate
         self.CLEANUP_INTERVAL = config.cleanup_interval
         self.STATUS_LOG_INTERVAL = config.status_log_interval
         self.MAIN_LOOP_SLEEP = config.main_loop_sleep
@@ -377,7 +378,6 @@ class NetSyncServer:
 
         # Performance configuration (now using constants)
         self.idle_broadcast_interval = self.IDLE_BROADCAST_INTERVAL
-        self.dirty_threshold = self.DIRTY_THRESHOLD
 
         # Statistics
         self.message_count = 0
@@ -2325,7 +2325,10 @@ class NetSyncServer:
 
     def _periodic_loop(self) -> None:
         """Combined broadcast and cleanup loop with adaptive rates"""
-        last_broadcast_check: float = 0.0
+        # Broadcasts follow a fixed schedule, so waking up late does not add up.
+        # It needs perf_counter(): before Python 3.13, monotonic() advances in
+        # steps of about 16 ms on Windows.
+        next_broadcast = time.perf_counter()
         last_cleanup: float = 0.0
         last_device_id_cleanup: float = 0.0
         last_log = time.monotonic()
@@ -2335,20 +2338,33 @@ class NetSyncServer:
             try:
                 current_time = time.monotonic()
 
-                # Check for broadcasts at higher frequency but only broadcast when needed
-                if current_time - last_broadcast_check >= self.BROADCAST_CHECK_INTERVAL:
+                if time.perf_counter() >= next_broadcast:
+                    # Rooms are timed by the schedule, not by the actual time:
+                    # waking up a little early or late must not skip a broadcast.
+                    scheduled_time = next_broadcast
+
                     # Flush Network Variables before other categories
                     with self._rooms_lock:
                         rooms = list(self.rooms.keys())
                     for room_id in rooms:
                         last_flush = self.room_last_nv_flush.get(room_id, 0.0)
-                        if current_time - last_flush >= self.nv_flush_interval:
+                        if (
+                            scheduled_time - last_flush
+                            >= self.nv_flush_interval - self.SCHEDULE_TOLERANCE
+                        ):
                             self._flush_nv_drain(room_id)
-                            self.room_last_nv_flush[room_id] = current_time
+                            self.room_last_nv_flush[room_id] = scheduled_time
 
                     if not self._control_backlog_exceeded():
-                        self._adaptive_broadcast_all_rooms(current_time)
-                    last_broadcast_check = current_time
+                        self._adaptive_broadcast_all_rooms(scheduled_time)
+
+                    # Leave out broadcasts that were missed instead of catching up
+                    missed = (
+                        time.perf_counter() - scheduled_time
+                    ) // self.BROADCAST_CHECK_INTERVAL
+                    next_broadcast = (
+                        scheduled_time + (missed + 1) * self.BROADCAST_CHECK_INTERVAL
+                    )
 
                 # Cleanup at regular intervals
                 if current_time - last_cleanup >= self.CLEANUP_INTERVAL:
@@ -2391,15 +2407,24 @@ class NetSyncServer:
                     )
                     last_log = current_time
 
-                time.sleep(self.MAIN_LOOP_SLEEP)  # 50Hz loop for better responsiveness
+                until_broadcast = next_broadcast - time.perf_counter()
+                time.sleep(max(0.0, min(self.MAIN_LOOP_SLEEP, until_broadcast)))
 
             except Exception as e:
                 logger.error(f"Error in periodic loop: {e}")
 
         logger.info("Periodic loop ended")
 
-    def _adaptive_broadcast_all_rooms(self, current_time: float) -> None:
-        """Broadcast room state with adaptive rates based on activity"""
+    def _adaptive_broadcast_all_rooms(self, scheduled_time: float) -> None:
+        """Broadcast room state with adaptive rates based on activity.
+
+        The caller sets the rate for active rooms by calling this once per
+        broadcast interval.
+
+        Args:
+            scheduled_time: Time this broadcast was scheduled for.
+        """
+        idle_interval = self.idle_broadcast_interval - self.SCHEDULE_TOLERANCE
         rooms_to_broadcast: list[
             tuple[str, list[tuple[int, float, dict[str, Any] | None, bytes]]]
         ] = []
@@ -2413,22 +2438,9 @@ class NetSyncServer:
                 last_broadcast = self.room_last_broadcast.get(room_id, 0.0)
                 is_dirty = self.room_dirty_flags.get(room_id, False)
 
-                # Calculate time since last broadcast
-                time_since_broadcast = current_time - last_broadcast
-
-                # Determine if we should broadcast based on activity and timing
-                should_broadcast = False
-
-                if is_dirty:
-                    # Active room - broadcast if minimum dirty threshold time has passed
-                    if time_since_broadcast >= self.dirty_threshold:
-                        should_broadcast = True
-                else:
-                    # Idle room - broadcast only if idle interval has passed
-                    if time_since_broadcast >= self.idle_broadcast_interval:
-                        should_broadcast = True
-
-                if should_broadcast:
+                # Active room - broadcast every time
+                # Idle room - broadcast only if idle interval has passed
+                if is_dirty or scheduled_time - last_broadcast >= idle_interval:
                     client_snapshot = []
                     for client_data in clients.values():
                         if client_data.get("is_stealth", False):
@@ -2448,7 +2460,7 @@ class NetSyncServer:
                         )
                     rooms_to_broadcast.append((room_id, client_snapshot))
                     self.room_dirty_flags[room_id] = False  # Clear dirty flag
-                    self.room_last_broadcast[room_id] = current_time
+                    self.room_last_broadcast[room_id] = scheduled_time
                 else:
                     self._increment_stat("skipped_broadcasts")
 
@@ -2466,7 +2478,7 @@ class NetSyncServer:
                     last_obj_broadcast = self._room_last_object_broadcast.get(
                         room_id, 0.0
                     )
-                    if current_time - last_obj_broadcast < self.idle_broadcast_interval:
+                    if scheduled_time - last_obj_broadcast < idle_interval:
                         continue
                 obj_snapshot: list[dict[str, Any]] = []
                 for obj_id, obj_state in objects.items():
@@ -2489,11 +2501,11 @@ class NetSyncServer:
                 if not obj_snapshot:
                     # Nothing publishable this tick; still clear dirty flag below.
                     self.room_object_dirty[room_id] = False
-                    self._room_last_object_broadcast[room_id] = current_time
+                    self._room_last_object_broadcast[room_id] = scheduled_time
                     continue
                 object_rooms_to_broadcast.append((room_id, obj_snapshot))
                 self.room_object_dirty[room_id] = False
-                self._room_last_object_broadcast[room_id] = current_time
+                self._room_last_object_broadcast[room_id] = scheduled_time
 
         for room_id, obj_snapshot in object_rooms_to_broadcast:
             self._broadcast_room_objects(room_id, obj_snapshot)
