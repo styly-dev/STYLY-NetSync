@@ -20,6 +20,7 @@ uv sync --locked --extra dev   # or: pip install -e ".[dev]"
 # Run server
 styly-netsync-server
 styly-netsync-server --control-port 5555 --transform-port 5557 --pub-port 5556 --server-discovery-port 49999
+styly-netsync-server --transform-broadcast-rate 30
 styly-netsync-server --config my-config.toml
 
 # Quality pipeline (run before committing)
